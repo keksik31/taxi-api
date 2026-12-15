@@ -22,6 +22,14 @@ DRIVER_ACTIVE_STATUSES = (RideStatus.ACCEPTED, RideStatus.IN_PROGRESS)
 PASSENGER_ACTIVE_STATUSES = (RideStatus.PENDING, *DRIVER_ACTIVE_STATUSES)
 
 
+# SQLite trim по умолчанию не удаляет табуляцию и переводы строк.
+WHITESPACE = "char(9,10,11,12,13,28,29,30,31,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)"
+
+
+def nonblank(column: str) -> str:
+    return f"length(trim({column}, {WHITESPACE})) > 0"
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -29,6 +37,7 @@ class Base(DeclarativeBase):
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
+        CheckConstraint(nonblank("name"), name="nonblank_user_name"),
         CheckConstraint(
             "role IN ('passenger', 'driver', 'admin')", name="valid_user_role"
         ),
@@ -45,6 +54,7 @@ class User(Base):
 class Tariff(Base):
     __tablename__ = "tariffs"
     __table_args__ = (
+        CheckConstraint(nonblank("name"), name="nonblank_tariff_name"),
         CheckConstraint("base_price >= 0", name="valid_tariff_base_price"),
         CheckConstraint("price_per_km > 0", name="valid_tariff_km_price"),
     )
@@ -59,6 +69,8 @@ class Tariff(Base):
 class Ride(Base):
     __tablename__ = "rides"
     __table_args__ = (
+        CheckConstraint(nonblank("pickup_address"), name="nonblank_pickup_address"),
+        CheckConstraint(nonblank("destination_address"), name="nonblank_destination_address"),
         CheckConstraint("distance_km BETWEEN 1 AND 200", name="valid_distance"),
         CheckConstraint("price >= 0", name="valid_ride_price"),
         CheckConstraint(

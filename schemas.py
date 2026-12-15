@@ -1,13 +1,12 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, StringConstraints
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, StringConstraints, field_validator
 
 from models import RideStatus, Role
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Email = Annotated[EmailStr, Field(max_length=254)]
 Identifier = Annotated[int, Field(gt=0, le=2**63 - 1)]
-Distance = Annotated[int, Field(strict=True, ge=1, le=200)]
 BasePrice = Annotated[int, Field(strict=True, ge=0, le=1_000_000)]
 KilometerPrice = Annotated[int, Field(strict=True, ge=1, le=1_000_000)]
 Address = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=250)]
@@ -63,9 +62,17 @@ class TariffCreate(InputModel):
 
 
 class TariffUpdate(InputModel):
+    name: Name | None = None
     base_price: BasePrice = 0
     price_per_km: KilometerPrice = 1
     is_active: bool = Field(default=True, strict=True)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("Название тарифа не может быть null")
+        return value
 
 
 class TariffResponse(OutputModel):
@@ -78,7 +85,8 @@ class TariffResponse(OutputModel):
 
 class EstimateRequest(InputModel):
     tariff_id: Identifier = Field(strict=True)
-    distance_km: Distance
+    pickup_address: Address
+    destination_address: Address
 
 
 class EstimateResponse(BaseModel):
@@ -88,8 +96,7 @@ class EstimateResponse(BaseModel):
 
 
 class RideCreate(EstimateRequest):
-    pickup_address: Address
-    destination_address: Address
+    expected_price: int = Field(strict=True, ge=0, le=201_000_000)
 
 
 class AvailableRideResponse(OutputModel):

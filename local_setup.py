@@ -8,8 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from auth import create_user
-from database import engine
-from models import Base, Role, Tariff, User
+from database import engine, initialize_schema
+from models import Role, Tariff, User
 from schemas import RegisterRequest
 from security import password_hasher
 from settings import ENV_FILE, ROOT, signing_secret
@@ -49,7 +49,7 @@ def demo_credentials() -> dict:
 
 
 def prepare_demo() -> None:
-    Base.metadata.create_all(engine)
+    initialize_schema(engine)
     credentials = demo_credentials()
     with Session(engine, expire_on_commit=False) as db:
         for role, name in DEMO_NAMES.items():

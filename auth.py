@@ -38,9 +38,12 @@ def register(data: RegisterRequest, db: DatabaseSession) -> User:
 @router.post(
     "/login",
     response_model=TokenResponse,
-    responses={401: {"description": "Неверный email или пароль"}},
+    responses={401: {"description": "Неверный email или пароль"},
+               429: {"description": "Слишком много попыток входа"}},
 )
 def login(data: LoginRequest, request: Request, db: DatabaseSession) -> TokenResponse:
+    ip = request.client.host if request.client else "unknown"
+    request.app.state.login_limiter.check(ip)
     user = db.scalar(select(User).where(User.email == data.email.lower()))
     stored_hash = user.password_hash if user is not None else unknown_user_hash
     valid = password_hasher.verify(data.password.get_secret_value(), stored_hash)

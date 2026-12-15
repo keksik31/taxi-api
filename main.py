@@ -12,8 +12,8 @@ import drivers
 import rides
 import tariffs
 import users
-from database import engine
-from models import Base
+from database import engine, initialize_schema
+from login_limit import LoginRateLimiter
 from settings import signing_secret
 
 
@@ -22,13 +22,14 @@ def create_app(db_engine: Engine = engine, jwt_secret: str | None = None) -> Fas
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.jwt_secret = jwt_secret or signing_secret()
         try:
-            Base.metadata.create_all(db_engine)
+            initialize_schema(db_engine)
             yield
         finally:
             db_engine.dispose()
 
     app = FastAPI(title="Такси API", version="1.0.0", lifespan=lifespan)
     app.state.db_engine = db_engine
+    app.state.login_limiter = LoginRateLimiter()
 
     for module in (auth, users, tariffs, rides, drivers, admin):
         app.include_router(module.router)

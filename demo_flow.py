@@ -16,7 +16,14 @@ def request(
     try:
         connection.request(method, path, body=body, headers=headers)
         response = connection.getresponse()
-        payload = json.loads(response.read())
+        raw = response.read()
+        if not raw:
+            payload = None
+        else:
+            try:
+                payload = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                payload = raw.decode("utf-8", errors="replace")
     finally:
         connection.close()
     if response.status != status:
@@ -46,13 +53,13 @@ def main() -> None:
     request("GET", "/users/me", 200, token=passenger)
     tariffs = request("GET", "/tariffs", 200)
     tariff = min(tariffs, key=lambda item: item["id"])
-    estimate = {"tariff_id": tariff["id"], "distance_km": 8}
-    quote = request("POST", "/rides/estimate", 200, estimate, passenger)
-    data = {
-        **estimate,
+    estimate = {
+        "tariff_id": tariff["id"],
         "pickup_address": "Томск, проспект Ленина, 40",
         "destination_address": "Томск, улица Вершинина, 74",
     }
+    quote = request("POST", "/rides/estimate", 200, estimate, passenger)
+    data = {**estimate, "expected_price": quote["price"]}
     ride = request("POST", "/rides", 201, data, passenger)
     path = f"/rides/{ride['id']}"
     request("PATCH", "/drivers/me/availability", 200, {"is_online": True}, driver)
@@ -68,5 +75,7 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, RuntimeError) as error:
+    except OSError as error:
         raise SystemExit(f"Run-Taxi.bat must be active. {error}") from None
+    except RuntimeError as error:
+        raise SystemExit(f"Demo failed: {error}") from None

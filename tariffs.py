@@ -47,7 +47,7 @@ def create_tariff(data: TariffCreate, db: DatabaseSession) -> Tariff:
     "/{tariff_id}",
     response_model=TariffResponse,
     dependencies=[admin_required],
-    responses={**ROLE_RESPONSES, **TARIFF_NOT_FOUND},
+    responses={**ROLE_RESPONSES, **TARIFF_NOT_FOUND, 409: {"description": "Название тарифа уже занято"}},
 )
 def update_tariff(tariff_id: Identifier, data: TariffUpdate, db: DatabaseSession) -> Tariff:
     tariff = db.get(Tariff, tariff_id)
@@ -55,5 +55,5 @@ def update_tariff(tariff_id: Identifier, data: TariffUpdate, db: DatabaseSession
         raise HTTPException(status_code=404, detail="Тариф не найден")
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(tariff, field, value)
-    db.commit()
+    commit_unique(db, "Название тарифа уже занято")
     return tariff

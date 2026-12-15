@@ -1,7 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from secrets import token_hex, token_urlsafe
-from sqlite3 import connect
+from sqlite3 import IntegrityError, connect
+
+import pytest
 
 import jwt
 from fastapi.testclient import TestClient
@@ -14,7 +16,6 @@ TARIFF = {"name": "Эконом", "base_price": 150, "price_per_km": 25}
 RIDE = {
     "pickup_address": "Томск, проспект Ленина, 40",
     "destination_address": "Томск, улица Вершинина, 74",
-    "distance_km": 8,
 }
 EXPECTED_OPERATIONS = {
     ("post", "/auth/register"), ("post", "/auth/login"),
@@ -37,7 +38,12 @@ def create_tariff(client, admin):
 
 
 def create_ride(client, passenger, tariff_id):
-    response = client.post("/rides", json={**RIDE, "tariff_id": tariff_id}, headers=passenger)
+    data = {**RIDE, "tariff_id": tariff_id}
+    quote = client.post("/rides/estimate", json=data, headers=passenger)
+    assert quote.status_code == 200
+    response = client.post(
+        "/rides", json={**data, "expected_price": quote.json()["price"]}, headers=passenger
+    )
     assert response.status_code == 201
     return f"/rides/{response.json()['id']}"
 
@@ -126,11 +132,11 @@ def test_full_ride_and_review(api):
     stranger = headers("other_passenger")
     tariff_id = create_tariff(client, admin)
     estimate = client.post(
-        "/rides/estimate", json={"tariff_id": tariff_id, "distance_km": 8}, headers=passenger
+        "/rides/estimate", json={**RIDE, "tariff_id": tariff_id}, headers=passenger
     )
     assert estimate.status_code == 200 and estimate.json()["price"] == 350
     ride_path = create_ride(client, passenger, tariff_id)
-    assert client.post("/rides", json={**RIDE, "tariff_id": tariff_id}, headers=passenger).status_code == 409
+    assert client.post("/rides", json={**RIDE, "tariff_id": tariff_id, "expected_price": 350}, headers=passenger).status_code == 409
     assert client.get(ride_path, headers=stranger).status_code == 404
     assert client.post(f"{ride_path}/accept", headers=passenger).status_code == 403
     assert client.post(f"{ride_path}/accept", headers=driver).status_code == 409
@@ -229,3 +235,111 @@ def test_existing_users_and_tariffs_are_preserved(tmp_path):
         assert client.get("/users/me", headers=headers).json()["name"] == "Старый профиль"
         assert client.get("/tariffs").json()[0]["name"] == "Старый тариф"
         assert create_ride(client, headers, 1) == "/rides/1"
+        with connect(path) as db:
+            with pytest.raises(IntegrityError):
+                db.execute("UPDATE users SET name = '   ' WHERE id=1")
+            with pytest.raises(IntegrityError):
+                db.execute("UPDATE tariffs SET name = char(9) WHERE id=1")
+
+
+def test_driver_cannot_go_offline_until_ride_ends(api):
+    client, headers, _ = api
+    admin, passenger, driver = headers("admin"), headers("passenger"), headers("driver")
+    path = create_ride(client, passenger, create_tariff(client, admin))
+    go_online(client, driver)
+    assert client.post(f"{path}/accept", headers=driver).status_code == 200
+    offline = {"is_online": False}
+    assert client.patch("/drivers/me/availability", json=offline, headers=driver).status_code == 409
+    assert client.post(f"{path}/start", headers=driver).status_code == 200
+    assert client.patch("/drivers/me/availability", json=offline, headers=driver).status_code == 409
+    assert client.post(f"{path}/complete", headers=driver).status_code == 200
+    response = client.patch("/drivers/me/availability", json=offline, headers=driver)
+    assert response.status_code == 200 and response.json()["is_online"] is False
+
+
+def test_rides_pagination(api):
+    client, headers, _ = api
+    admin, passenger, stranger = headers("admin"), headers("passenger"), headers("other_passenger")
+    tariff = create_tariff(client, admin)
+    for _ in range(3):
+        path = create_ride(client, passenger, tariff)
+        assert client.post(f"{path}/cancel", headers=passenger).status_code == 200
+    create_ride(client, stranger, tariff)
+    first = client.get("/rides?limit=2&offset=0", headers=passenger)
+    second = client.get("/rides?limit=2&offset=2", headers=passenger)
+    assert first.status_code == second.status_code == 200
+    assert [r["id"] for r in first.json()] == [3, 2]
+    assert [r["id"] for r in second.json()] == [1]
+    assert client.get("/rides?offset=3", headers=passenger).json() == []
+    for query in ("limit=0", "limit=101", "offset=-1"):
+        assert client.get(f"/rides?{query}", headers=passenger).status_code == 422
+
+
+def test_distance_is_determined_by_server(api):
+    client, headers, _ = api
+    admin, passenger = headers("admin"), headers("passenger")
+    data = {**RIDE, "tariff_id": create_tariff(client, admin)}
+    quote = client.post("/rides/estimate", json=data, headers=passenger)
+    assert quote.json()["distance_km"] == 8 and quote.json()["price"] == 350
+    assert client.post("/rides/estimate", json={**data, "distance_km": 1}, headers=passenger).status_code == 422
+    assert client.post("/rides", json={**data, "distance_km": 1, "expected_price": 175}, headers=passenger).status_code == 422
+    unknown = {**data, "destination_address": "Неизвестный адрес"}
+    assert client.post("/rides/estimate", json=unknown, headers=passenger).status_code == 422
+    assert client.post("/rides", json={**unknown, "expected_price": 350}, headers=passenger).status_code == 422
+    result = client.post("/rides", json={**data, "expected_price": 350}, headers=passenger)
+    assert result.status_code == 201 and result.json()["distance_km"] == 8
+
+
+def test_price_change_requires_confirmation(api):
+    client, headers, _ = api
+    admin, passenger = headers("admin"), headers("passenger")
+    tariff = create_tariff(client, admin)
+    data = {**RIDE, "tariff_id": tariff}
+    quote = client.post("/rides/estimate", json=data, headers=passenger).json()
+    assert quote["price"] == 350
+    assert client.patch(f"/tariffs/{tariff}", json={"price_per_km": 40}, headers=admin).status_code == 200
+    old_price = client.post("/rides", json={**data, "expected_price": quote["price"]}, headers=passenger)
+    assert old_price.status_code == 409
+    assert old_price.json()["detail"]["new_price"] == 470
+    assert client.get("/rides", headers=passenger).json() == []
+    confirmed = client.post("/rides", json={**data, "expected_price": 470}, headers=passenger)
+    assert confirmed.status_code == 201 and confirmed.json()["price"] == 470
+
+
+def test_login_rate_limit(api):
+    client, _, credentials = api
+    for _ in range(5):
+        wrong = {**credentials["passenger"], "password": "wrong"}
+        assert client.post("/auth/login", json=wrong).status_code == 401
+    blocked = client.post("/auth/login", json=credentials["passenger"])
+    assert blocked.status_code == 429
+    assert 1 <= int(blocked.headers["Retry-After"]) <= 60
+
+
+def test_blank_fields_rejected_by_database(api):
+    client, headers, _ = api
+    admin, passenger = headers("admin"), headers("passenger")
+    create_ride(client, passenger, create_tariff(client, admin))
+    from sqlalchemy.exc import IntegrityError as SQLIntegrityError
+    with client.app.state.db_engine.begin() as db:
+        for query in (
+            "UPDATE users SET name = '   '",
+            "UPDATE tariffs SET name = char(9)",
+            "UPDATE rides SET pickup_address = ''",
+            "UPDATE rides SET destination_address = char(10, 160)",
+        ):
+            with pytest.raises(SQLIntegrityError):
+                db.exec_driver_sql(query)
+
+
+def test_duplicate_tariff_name_on_update(api):
+    client, headers, _ = api
+    admin = headers("admin")
+    first = create_tariff(client, admin)
+    second = client.post("/tariffs", json={**TARIFF, "name": "Комфорт"}, headers=admin).json()["id"]
+    response = client.patch(f"/tariffs/{second}", json={"name": TARIFF["name"]}, headers=admin)
+    assert response.status_code == 409
+    assert client.get(f"/tariffs/{second}").json()["name"] == "Комфорт"
+    assert client.patch(f"/tariffs/{second}", json={"name": None}, headers=admin).status_code == 422
+    assert client.patch(f"/tariffs/{second}", json={"name": "Бизнес"}, headers=admin).status_code == 200
+    assert client.get(f"/tariffs/{first}").json()["name"] == TARIFF["name"]

@@ -1,6 +1,6 @@
 from sqlite3 import SQLITE_CONSTRAINT_UNIQUE
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -9,6 +9,7 @@ from sqlalchemy.sql import ColumnElement, Update
 from database import DatabaseSession, commit_unique
 from domain import PREVIOUS_STATUSES, calculate_price
 from models import Review, Ride, RideStatus, Role, User
+from routing import route_distance
 from schemas import (
     EstimateRequest,
     EstimateResponse,
@@ -74,28 +75,44 @@ def change_owned_status(
     return ride
 
 
-@router.post("/estimate", response_model=EstimateResponse, responses=TARIFF_NOT_FOUND)
-def estimate_ride(data: EstimateRequest, _passenger: Passenger, db: DatabaseSession) -> EstimateResponse:
+def calculate_estimate(data: EstimateRequest, db: Session) -> EstimateResponse:
     tariff = get_active_tariff(db, data.tariff_id)
+    try:
+        distance = route_distance(data.pickup_address, data.destination_address)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     return EstimateResponse(
         tariff_id=tariff.id,
-        distance_km=data.distance_km,
-        price=calculate_price(tariff.base_price, tariff.price_per_km, data.distance_km),
+        distance_km=distance,
+        price=calculate_price(tariff.base_price, tariff.price_per_km, distance),
     )
+
+
+@router.post("/estimate", response_model=EstimateResponse, responses=TARIFF_NOT_FOUND)
+def estimate_ride(data: EstimateRequest, _passenger: Passenger, db: DatabaseSession) -> EstimateResponse:
+    return calculate_estimate(data, db)
 
 
 @router.post(
     "",
     status_code=201,
     response_model=RideResponse,
-    responses={**TARIFF_NOT_FOUND, 409: {"description": "У пассажира есть активная поездка"}},
+    responses={**TARIFF_NOT_FOUND, 409: {"description": "Цена изменилась или есть активная поездка"}},
 )
 def create_ride(data: RideCreate, passenger: Passenger, db: DatabaseSession) -> Ride:
-    tariff = get_active_tariff(db, data.tariff_id)
+    quote = calculate_estimate(data, db)
+    if data.expected_price != quote.price:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": "Цена изменилась. Подтвердите новую стоимость", "new_price": quote.price},
+        )
     ride = Ride(
-        **data.model_dump(),
+        tariff_id=data.tariff_id,
+        pickup_address=data.pickup_address,
+        destination_address=data.destination_address,
+        distance_km=quote.distance_km,
         passenger_id=passenger.id,
-        price=calculate_price(tariff.base_price, tariff.price_per_km, data.distance_km),
+        price=quote.price,
     )
     db.add(ride)
     commit_unique(db, "У пассажира уже есть активная поездка")
@@ -103,8 +120,16 @@ def create_ride(data: RideCreate, passenger: Passenger, db: DatabaseSession) -> 
 
 
 @router.get("", response_model=list[RideResponse])
-def list_rides(user: CurrentUser, db: DatabaseSession) -> list[Ride]:
-    query = select(Ride).where(participant_filter(user)).order_by(Ride.id.desc())
+def list_rides(
+    user: CurrentUser,
+    db: DatabaseSession,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=2**63 - 1),
+) -> list[Ride]:
+    query = (
+        select(Ride).where(participant_filter(user))
+        .order_by(Ride.id.desc()).limit(limit).offset(offset)
+    )
     return list(db.scalars(query))
 
 
