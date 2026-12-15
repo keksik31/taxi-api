@@ -31,6 +31,17 @@ def create_app(db_engine: Engine = engine, jwt_secret: str | None = None) -> Fas
     app.state.db_engine = db_engine
     app.state.login_limiter = LoginRateLimiter()
 
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+
+
+
+
     for module in (auth, users, tariffs, rides, drivers, admin):
         app.include_router(module.router)
 
