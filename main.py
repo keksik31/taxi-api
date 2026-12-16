@@ -27,7 +27,17 @@ def create_app(db_engine: Engine = engine, jwt_secret: str | None = None) -> Fas
         finally:
             db_engine.dispose()
 
-    app = FastAPI(title="Такси API", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(
+        title="Такси API",
+        version="1.0.0",
+        lifespan=lifespan,
+        responses={
+            400: {"description": "Некорректный запрос"}
+        },
+    )
+
+
+
     app.state.db_engine = db_engine
     app.state.login_limiter = LoginRateLimiter()
 

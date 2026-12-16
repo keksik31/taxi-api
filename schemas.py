@@ -1,10 +1,20 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, StringConstraints, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, SecretStr, StringConstraints, field_validator
 
 from models import RideStatus, Role
 
-Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Name = Annotated[
+    str,
+    StringConstraints(
+        min_length=1,
+        max_length=100,
+        pattern=r"^[^\x00-\x1f\x7f-\x9f]*[^\s\x00-\x1f\x7f-\x9f][^\x00-\x1f\x7f-\x9f]*$",
+    ),
+    AfterValidator(str.strip),
+]
+
+
 Email = Annotated[EmailStr, Field(max_length=254)]
 Identifier = Annotated[int, Field(gt=0, le=2**63 - 1)]
 BasePrice = Annotated[int, Field(strict=True, ge=0, le=1_000_000)]
