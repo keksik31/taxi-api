@@ -1,0 +1,9 @@
+.env
+.demo_credentials.json
+.venv/
+.idea/
+__pycache__/
+.pytest_cache/
+.coverage
+taxi.db*
+dist_obfuscated/
