@@ -80,7 +80,16 @@ def calculate_estimate(data: EstimateRequest, db: Session) -> EstimateResponse:
     try:
         distance = route_distance(data.pickup_address, data.destination_address)
     except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        raise HTTPException(
+            status_code=422,
+            detail=[
+                {
+                    "loc": ["body"],
+                    "msg": str(error),
+                    "type": "route_not_found",
+                }
+            ],
+        ) from error
     return EstimateResponse(
         tariff_id=tariff.id,
         distance_km=distance,
